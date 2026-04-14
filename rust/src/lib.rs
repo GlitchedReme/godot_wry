@@ -133,7 +133,7 @@ impl WebView {
     #[func]
     fn update_webview(&mut self) {
         if let Some(_) = &self.webview {
-            let screen_position = self.base().get_screen_position();
+            let global_position = self.base().get_global_position();
             let viewport_size = self
                 .base()
                 .get_tree()
@@ -145,14 +145,14 @@ impl WebView {
             let window_size = DisplayServer::singleton().window_get_size();
             let window_position = DisplayServer::singleton().window_get_position();
 
-            let needs_resize = screen_position != self.previous_screen_position
+            let needs_resize = global_position != self.previous_screen_position
                 || control_size != self.previous_control_size
                 || viewport_size != self.previous_viewport_size
                 || window_size != self.previous_window_size
                 || window_position != self.previous_window_position;
 
             if needs_resize {
-                self.previous_screen_position = screen_position;
+                self.previous_screen_position = global_position;
                 self.previous_control_size = control_size;
                 self.previous_viewport_size = viewport_size;
                 self.previous_window_size = window_size;
@@ -167,42 +167,27 @@ impl WebView {
         }
     }
 
-    fn get_viewport_scale(&self) -> Vector2 {
+    fn map_control_rect_to_screen(&self, pos: Vector2, size: Vector2) -> (i32, i32, u32, u32) {
         let root = self
             .base()
             .get_tree()
             .expect("Could not get tree")
             .get_root()
             .expect("Could not get viewport");
+        let screen_transform = root.get_screen_transform();
 
-        let stretch_scale = root.get_screen_transform().scale();
-        if stretch_scale.x.is_finite()
-            && stretch_scale.y.is_finite()
-            && stretch_scale.x > 0.0
-            && stretch_scale.y > 0.0
-        {
-            return stretch_scale;
-        }
+        let top_left = screen_transform * pos;
+        let bottom_right = screen_transform * (pos + size);
+        let mapped_size = bottom_right - top_left;
+        let width = mapped_size.x.abs().round().max(0.0) as u32;
+        let height = mapped_size.y.abs().round().max(0.0) as u32;
 
-        let canvas_scale = root.get_canvas_transform().scale();
-        if canvas_scale.x.is_finite()
-            && canvas_scale.y.is_finite()
-            && canvas_scale.x > 0.0
-            && canvas_scale.y > 0.0
-        {
-            return canvas_scale;
-        }
-
-        let viewport_size = root.get_size();
-        let window_size = DisplayServer::singleton().window_get_size();
-        if viewport_size.x > 0 && viewport_size.y > 0 {
-            return Vector2::new(
-                window_size.x as f32 / viewport_size.x as f32,
-                window_size.y as f32 / viewport_size.y as f32,
-            );
-        }
-
-        Vector2::new(1.0, 1.0)
+        (
+            top_left.x.round() as i32,
+            top_left.y.round() as i32,
+            width,
+            height,
+        )
     }
 
     #[func]
@@ -231,9 +216,11 @@ impl WebView {
             };
 
             unsafe {
-                let current_style = GetWindowLongPtrA(raw_handle, GWL_STYLE);
-                // remove WS_CLIPCHILDREN
-                SetWindowLongPtrA(raw_handle, GWL_STYLE, current_style & !0x02000000);
+                if self.transparent {
+                    let current_style = GetWindowLongPtrA(raw_handle, GWL_STYLE);
+                    // remove WS_CLIPCHILDREN only for transparent mode
+                    SetWindowLongPtrA(raw_handle, GWL_STYLE, current_style & !0x02000000);
+                }
             };
         }
 
@@ -557,12 +544,12 @@ impl WebView {
             .expect("Could not get viewport");
         viewport.connect(
             "size_changed",
-            &Callable::from_object_method(&*self.base(), "resize"),
+            &Callable::from_object_method(&*self.base(), "update_webview"),
         );
 
         self.base().clone().connect(
             "resized",
-            &Callable::from_object_method(&*self.base(), "resize"),
+            &Callable::from_object_method(&*self.base(), "update_webview"),
         );
         self.base().clone().connect(
             "visibility_changed",
@@ -674,12 +661,12 @@ impl WebView {
                     size: PhysicalSize::new(window_size.x, window_size.y).into(),
                 }
             } else {
-                let pos = self.base().get_screen_position();
+                let pos = self.base().get_global_position();
                 let size = self.base().get_size();
-                let scale = self.get_viewport_scale();
+                let (x, y, width, height) = self.map_control_rect_to_screen(pos, size);
                 Rect {
-                    position: PhysicalPosition::new(pos.x * scale.x, pos.y * scale.y).into(),
-                    size: PhysicalSize::new(size.x * scale.x, size.y * scale.y).into(),
+                    position: PhysicalPosition::new(x, y).into(),
+                    size: PhysicalSize::new(width, height).into(),
                 }
             };
             let _ = webview.set_bounds(rect);
